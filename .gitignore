@@ -1,0 +1,9 @@
+.tools/
+bin/
+obj/
+dist/
+artifacts/
+tests/bin/
+tests/obj/
+native/*.dll
+*.user
