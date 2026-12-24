@@ -7,3 +7,4 @@ tests/bin/
 tests/obj/
 native/*.dll
 *.user
+rust/target/
