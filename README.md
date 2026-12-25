@@ -2,9 +2,24 @@
 
 Aplicativo de bandeja para Windows 10/11 x64: **microfone real → RNNoise local → cabo virtual → chamada**.
 
-**Português** abaixo. [English documentation](README.en.md). [Arquitetura e decisões](docs/ARCHITECTURE.md).
+**Português** abaixo. [English documentation](README.en.md). [Arquitetura e decisões (C#)](docs/ARCHITECTURE.md). [Decisões do porte Rust](rust/DECISIONS.md).
 
-Versão **0.1.3**: núcleo RNNoise com acesso contíguo à memória, seleção automática de AVX2 e menos atualizações da interface minimizada. No Ryzen 5 4500 desta máquina, a mediana do núcleo passou de 0,143 para 0,070 ms/quadro, com saída idêntica no teste diferencial. [Medições e limites](docs/HARDWARE-TUNING.md). Mantém os controles de janela e fechar para a bandeja da 0.1.2. [Otimizações anteriores e loopback](docs/OPTIMIZATION.md). A fila possui teste de 20 minutos simulados sem crescimento ilimitado do atraso interno; os buffers do OBS/driver/chamada continuam independentes.
+### Versão **0.2.1 (Rust puro — recomendada)**
+Reescrita completa em **Rust puro** dentro de [`rust/`](rust/) produzindo um **único executável portátil de ~800 KB** (sem .NET, sem extração de DLL em disco):
+- **RNNoise v0.1 compilado estaticamente** (`vendor/rnnoise` + `native/rnn_optimized.c`) com **despacho AVX2 em runtime** (`is_x86_feature_detected!("avx2")`) e fallback x64 automático.
+- **WASAPI shared event-driven direto** via crate oficial `windows`, com **fila SPSC lock-free** entre captura e reprodução e reconexão automática de até 2 minutos para `AUDCLNT_E_DEVICE_INVALIDATED`.
+- **Interface customizada estilo launcher escuro/claro** com anti-aliasing SDF, escala por DPI, switches em pílula, slider customizado, abas **Estúdio / Avançado**, atalho global editável, tooltips contextuais e compatibilidade total com `settings.json`, `HKCU\...\Run` e `--diagnostics`.
+- **Compilação local (Rust):**
+  ```powershell
+  cd rust
+  cargo test --workspace
+  cargo build --release
+  # Binário final: rust\target\release\VoiceIsolateTray.exe
+  ```
+
+> A implementação anterior em C#/.NET 10 (`v0.1.x`) permanece na raiz do repositório como referência.
+
+Versão **0.1.3** (C#): núcleo RNNoise com acesso contíguo à memória, seleção automática de AVX2 e menos atualizações da interface minimizada. No Ryzen 5 4500 desta máquina, a mediana do núcleo passou de 0,143 para 0,070 ms/quadro, com saída idêntica no teste diferencial. [Medições e limites](docs/HARDWARE-TUNING.md). Mantém os controles de janela e fechar para a bandeja da 0.1.2. [Otimizações anteriores e loopback](docs/OPTIMIZATION.md). A fila possui teste de 20 minutos simulados sem crescimento ilimitado do atraso interno; os buffers do OBS/driver/chamada continuam independentes.
 
 ## Estado desta versão
 

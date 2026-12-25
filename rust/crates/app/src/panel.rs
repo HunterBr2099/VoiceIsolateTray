@@ -68,6 +68,7 @@ pub enum HitId {
     Buf10,
     Buf20,
     Buf40,
+    EditHotkey,
     Refresh,
     SharingHelp,
 }
@@ -205,6 +206,11 @@ struct RenderModel {
     buffer_ms: i32,
     lbl_hotkey: String,
     hotkey_text: String,
+    recording_hotkey: bool,
+    tip_focus: String,
+    tip_share: String,
+    tip_hotkey: String,
+    strong_suppression_text: String,
     lbl_refresh: String,
     lbl_help: String,
     lbl_local: String,
@@ -266,6 +272,11 @@ impl Default for RenderModel {
             buffer_ms: 10,
             lbl_hotkey: String::new(),
             hotkey_text: "Ctrl+Alt+N".into(),
+            recording_hotkey: false,
+            tip_focus: String::new(),
+            tip_share: String::new(),
+            tip_hotkey: String::new(),
+            strong_suppression_text: String::new(),
             lbl_refresh: String::new(),
             lbl_help: String::new(),
             lbl_local: String::new(),
@@ -1084,38 +1095,90 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
 
         y = card2.bottom + s(10);
 
-        // Telemetry footer strip
+        // Telemetry footer strip (shows contextual hover tooltip when hovering Focus/Share)
         let foot_rc = RECT {
             left: pad,
             top: y,
             right: pad + cw,
-            bottom: y + s(32),
+            bottom: y + s(34),
         };
-        canvas.round_rect(foot_rc, s(8) as f32, pal.card, 0.75, Some(pal.border_subtle));
-        texts.push(TextItem {
-            rect: RECT {
-                left: foot_rc.left + s(10),
-                top: foot_rc.top,
-                right: foot_rc.right - s(110),
-                bottom: foot_rc.bottom,
-            },
-            text: m.metrics_left.clone(),
-            color: pal.muted,
-            font_kind: 3,
-            flags: (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-        });
-        texts.push(TextItem {
-            rect: RECT {
-                left: foot_rc.right - s(112),
-                top: foot_rc.top,
-                right: foot_rc.right - s(10),
-                bottom: foot_rc.bottom,
-            },
-            text: m.metrics_right.clone(),
-            color: if m.meter_suppressed { pal.sky } else { pal.muted },
-            font_kind: 3,
-            flags: (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
-        });
+        let hover_tip = match m.hovered {
+            Some(HitId::ToggleFocus) => Some(m.tip_focus.as_str()),
+            Some(HitId::ToggleShare) => Some(m.tip_share.as_str()),
+            _ => None,
+        };
+        canvas.round_rect(
+            foot_rc,
+            s(8) as f32,
+            pal.card,
+            0.85,
+            Some(if hover_tip.is_some() {
+                pal.accent
+            } else {
+                pal.border_subtle
+            }),
+        );
+        if let Some(tip) = hover_tip {
+            texts.push(TextItem {
+                rect: RECT {
+                    left: foot_rc.left + s(10),
+                    top: foot_rc.top,
+                    right: foot_rc.right - s(10),
+                    bottom: foot_rc.bottom,
+                },
+                text: tip.to_string(),
+                color: pal.text,
+                font_kind: 3,
+                flags: (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+            });
+        } else {
+            let right_w = if m.meter_suppressed && m.running && !m.muted && m.enabled {
+                s(168)
+            } else {
+                s(78)
+            };
+            texts.push(TextItem {
+                rect: RECT {
+                    left: foot_rc.left + s(10),
+                    top: foot_rc.top,
+                    right: foot_rc.right - right_w - s(6),
+                    bottom: foot_rc.bottom,
+                },
+                text: m.metrics_left.clone(),
+                color: pal.muted,
+                font_kind: 3,
+                flags: (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+            });
+            if m.meter_suppressed && m.running && !m.muted && m.enabled {
+                let chip = RECT {
+                    left: foot_rc.right - right_w,
+                    top: foot_rc.top + s(6),
+                    right: foot_rc.right - s(8),
+                    bottom: foot_rc.bottom - s(6),
+                };
+                canvas.round_rect(chip, s(6) as f32, pal.sky, 0.18, Some(pal.sky));
+                texts.push(TextItem {
+                    rect: chip,
+                    text: format!("{} · {}", m.strong_suppression_text, m.metrics_right),
+                    color: pal.sky,
+                    font_kind: 3,
+                    flags: (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+                });
+            } else {
+                texts.push(TextItem {
+                    rect: RECT {
+                        left: foot_rc.right - right_w,
+                        top: foot_rc.top,
+                        right: foot_rc.right - s(10),
+                        bottom: foot_rc.bottom,
+                    },
+                    text: m.metrics_right.clone(),
+                    color: pal.muted,
+                    font_kind: 3,
+                    flags: (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
+                });
+            }
+        }
     } else {
         // Tab 2: Advanced
         let card_top = y;
@@ -1279,20 +1342,46 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
             !m.running && !m.reconnecting,
         );
 
-        // Hotkey display row
+        // Hotkey editable pill row
         texts.push(TextItem {
-            rect: RECT { left: ix, top: ay, right: ix + iw - s(110), bottom: ay + s(24) },
+            rect: RECT { left: ix, top: ay, right: ix + iw - s(136), bottom: ay + s(26) },
             text: m.lbl_hotkey.clone(),
             color: pal.muted,
             font_kind: 3,
             flags: (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         });
-        let hk_rc = RECT { left: ix + iw - s(110), top: ay, right: ix + iw, bottom: ay + s(24) };
-        canvas.round_rect(hk_rc, s(6) as f32, pal.bg, 1.0, Some(pal.border));
+        let hk_rc = RECT { left: ix + iw - s(134), top: ay, right: ix + iw, bottom: ay + s(26) };
+        m.hits.push((HitId::EditHotkey, hk_rc));
+        let hk_bg = if m.recording_hotkey {
+            pal.accent
+        } else if m.hovered == Some(HitId::EditHotkey) {
+            pal.card_hover
+        } else {
+            pal.bg
+        };
+        canvas.round_rect(
+            hk_rc,
+            s(6) as f32,
+            hk_bg,
+            if m.recording_hotkey { 0.25 } else { 1.0 },
+            Some(if m.recording_hotkey {
+                pal.accent_bright
+            } else {
+                pal.border
+            }),
+        );
         texts.push(TextItem {
             rect: hk_rc,
-            text: m.hotkey_text.clone(),
-            color: pal.text,
+            text: if m.recording_hotkey {
+                "Ctrl/Alt/Shift + ...".into()
+            } else {
+                m.hotkey_text.clone()
+            },
+            color: if m.recording_hotkey {
+                pal.accent_bright
+            } else {
+                pal.text
+            },
             font_kind: 1,
             flags: (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
         });
@@ -1325,12 +1414,21 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
         }
 
         y = card.bottom + s(10);
+        let footer_txt = if m.recording_hotkey || m.hovered == Some(HitId::EditHotkey) {
+            m.tip_hotkey.clone()
+        } else {
+            m.lbl_local.clone()
+        };
         texts.push(TextItem {
             rect: RECT { left: pad, top: y, right: pad + cw, bottom: y + s(20) },
-            text: m.lbl_local.clone(),
-            color: pal.muted,
+            text: footer_txt,
+            color: if m.recording_hotkey {
+                pal.accent_bright
+            } else {
+                pal.muted
+            },
             font_kind: 3,
-            flags: (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
+            flags: (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         });
     }
 
@@ -1373,6 +1471,7 @@ pub struct PanelWindow {
     dpi: i32,
     pub tab: Tab,
     pub dragging_slider: bool,
+    pub recording_hotkey: bool,
     pub inputs: Vec<AudioDevice>,
     pub outputs: Vec<AudioDevice>,
     pub headphones: Vec<AudioDevice>,
@@ -1387,6 +1486,7 @@ impl PanelWindow {
             dpi,
             tab: Tab::Studio,
             dragging_slider: false,
+            recording_hotkey: false,
             inputs: Vec::new(),
             outputs: Vec::new(),
             headphones: Vec::new(),
@@ -1516,6 +1616,11 @@ impl PanelWindow {
             m.buffer_ms = settings.buffer_ms;
             m.lbl_hotkey = text.get("hotkey").to_string();
             m.hotkey_text = key_name(settings.hotkey);
+            m.recording_hotkey = self.recording_hotkey;
+            m.tip_focus = text.get("focusTip").to_string();
+            m.tip_share = text.get("shareTip").to_string();
+            m.tip_hotkey = text.get("hotkeyHint").to_string();
+            m.strong_suppression_text = text.get("strongSuppression").to_string();
             m.lbl_refresh = text.get("refresh").to_string();
             m.lbl_help = text.get("sharingHelp").to_string();
             m.lbl_local = text.get("local").to_string();

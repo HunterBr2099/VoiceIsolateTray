@@ -2,9 +2,24 @@
 
 A Windows 10/11 x64 tray application: **physical microphone → local RNNoise → virtual cable → calling app**.
 
-[Documentação em português](README.md). [Architecture and design decisions](docs/ARCHITECTURE.md).
+[Documentação em português](README.md). [Architecture and design decisions (C#)](docs/ARCHITECTURE.md). [Rust port ADRs](rust/DECISIONS.md).
 
-Version **0.1.3**: contiguous-memory RNNoise kernels, automatic AVX2 selection and fewer UI updates while minimized. On this machine's Ryzen 5 4500, native median time fell from 0.143 to 0.070 ms/frame, with identical output in the differential fixture. [Measurements and limits](docs/HARDWARE-TUNING.md). Includes 0.1.2 taskbar/window controls and close-to-tray. [Earlier optimizations and loopback configuration](docs/OPTIMIZATION.md). A 20-minute simulated drift/stall check verifies bounded application backlog; OBS/driver/call buffers remain independent.
+### Version **0.2.1 (Pure Rust — recommended)**
+Complete **pure Rust** rewrite under [`rust/`](rust/) producing a **single ~800 KB portable `.exe`** (no .NET runtime, no runtime DLL extraction):
+- **Statically linked RNNoise v0.1** (`vendor/rnnoise` + `native/rnn_optimized.c`) with **runtime AVX2 dispatch** (`is_x86_feature_detected!("avx2")`) and automatic x64 fallback.
+- **Direct event-driven shared WASAPI** via the official `windows` crate, backed by a **wait-free SPSC ring buffer** and 2-minute automatic reconnect on `AUDCLNT_E_DEVICE_INVALIDATED`.
+- **Custom SDF anti-aliased dark/light launcher UI** with per-monitor DPI scaling, pill toggle switches, custom slider, **Studio / Advanced** segmented tabs, live editable global hotkey, contextual hover hints, and drop-in compatibility with existing `settings.json`, HKCU autostart, and `--diagnostics`.
+- **Build from source (Rust):**
+  ```powershell
+  cd rust
+  cargo test --workspace
+  cargo build --release
+  # Output: rust\target\release\VoiceIsolateTray.exe
+  ```
+
+> The earlier C#/.NET 10 implementation (`v0.1.x`) remains in the repository root as reference.
+
+Version **0.1.3** (C#): contiguous-memory RNNoise kernels, automatic AVX2 selection and fewer UI updates while minimized. On this machine's Ryzen 5 4500, native median time fell from 0.143 to 0.070 ms/frame, with identical output in the differential fixture. [Measurements and limits](docs/HARDWARE-TUNING.md). Includes 0.1.2 taskbar/window controls and close-to-tray. [Earlier optimizations and loopback configuration](docs/OPTIMIZATION.md). A 20-minute simulated drift/stall check verifies bounded application backlog; OBS/driver/call buffers remain independent.
 
 ## What is implemented
 

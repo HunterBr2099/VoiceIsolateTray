@@ -1,8 +1,9 @@
 //! Safe wrapper around the statically compiled RNNoise v0.1 C library
-//! (`vendor/rnnoise` + `native/rnn_optimized.c`).
+//! (`vendor/rnnoise` + `native/rnn_optimized.c`) with runtime AVX2 dispatch.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const FRAME_SIZE: usize = 480;
 
@@ -10,9 +11,11 @@ unsafe extern "C" {
     fn rnnoise_create() -> *mut c_void;
     fn rnnoise_destroy(state: *mut c_void);
     fn rnnoise_process_frame(state: *mut c_void, out: *mut f32, input: *const f32) -> f32;
+    fn rnnoise_enable_avx2(enable: i32);
 }
 
 static INIT_LOCK: Mutex<()> = Mutex::new(());
+static AVX2_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Owns a native `DenoiseState*` from RNNoise v0.1.
 pub struct Denoiser {
@@ -20,13 +23,24 @@ pub struct Denoiser {
 }
 
 // SAFETY: Each Denoiser owns an independent RNNoise DenoiseState allocation.
-// Shared read-only FFT/DCT tables are initialized under `INIT_LOCK` during `new()`.
+// Shared read-only FFT/DCT tables and AVX2 dispatch are initialized under `INIT_LOCK` during `new()`.
 unsafe impl Send for Denoiser {}
 
 impl Denoiser {
+    pub fn has_avx2() -> bool {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            std::arch::is_x86_feature_detected!("avx2")
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            false
+        }
+    }
+
     pub fn backend_name() -> &'static str {
-        if cfg!(target_feature = "avx2") {
-            "static-rnnoise (AVX2)"
+        if AVX2_ACTIVE.load(Ordering::Relaxed) || Self::has_avx2() {
+            "static-rnnoise (AVX2 runtime)"
         } else {
             "static-rnnoise (x64)"
         }
@@ -35,6 +49,14 @@ impl Denoiser {
     /// Creates a new RNNoise denoiser state and warms up shared tables under a mutex.
     pub fn new() -> Result<Self, &'static str> {
         let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let use_avx2 = Self::has_avx2();
+        // SAFETY: `rnnoise_enable_avx2` updates the internal kernel function pointer under INIT_LOCK.
+        unsafe {
+            rnnoise_enable_avx2(if use_avx2 { 1 } else { 0 });
+        }
+        AVX2_ACTIVE.store(use_avx2, Ordering::Relaxed);
+
         // SAFETY: `rnnoise_create` allocates and returns a new DenoiseState or null on OOM.
         let state = unsafe { rnnoise_create() };
         if state.is_null() {
@@ -98,7 +120,8 @@ mod tests {
         let reduction_db = 10.0 * ((in_energy + 1e-12) / (out_energy + 1e-12)).log10();
         assert!(
             reduction_db > 10.0,
-            "expected >10 dB noise reduction, got {reduction_db:.2} dB"
+            "expected >10 dB noise reduction, got {reduction_db:.2} dB (backend={})",
+            Denoiser::backend_name()
         );
     }
 }

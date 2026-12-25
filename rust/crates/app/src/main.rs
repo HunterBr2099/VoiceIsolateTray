@@ -33,7 +33,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -44,8 +44,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOWNORMAL, SetCursor,
     SetForegroundWindow, SetTimer, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
     TrackPopupMenuEx, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX,
     WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
@@ -1009,11 +1009,67 @@ unsafe extern "system" fn panel_wnd_proc(
             }
             return LRESULT(0);
         }
-        WM_KEYDOWN => {
-            if wparam.0 == 0x1B {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = (wparam.0 & 0xFFFF) as u32;
+            let mut hide_window = false;
+            let mut hotkey_err: Option<String> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                if app.panel.recording_hotkey {
+                    if vk == 0x1B {
+                        // Esc cancels shortcut recording without hiding window
+                        app.panel.recording_hotkey = false;
+                        app.panel.sync_from_settings(&app.settings, &app.text);
+                        return;
+                    }
+                    // Ignore bare modifier keys
+                    if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5) {
+                        return;
+                    }
+                    let mut keys = vk as i32;
+                    unsafe {
+                        if (GetKeyState(0x11) as u16 & 0x8000) != 0 {
+                            keys |= 0x0002_0000; // Ctrl
+                        }
+                        if (GetKeyState(0x12) as u16 & 0x8000) != 0 {
+                            keys |= 0x0004_0000; // Alt
+                        }
+                        if (GetKeyState(0x10) as u16 & 0x8000) != 0 {
+                            keys |= 0x0001_0000; // Shift
+                        }
+                    }
+                    app.panel.recording_hotkey = false;
+                    if app.tray.register_shortcut(keys) {
+                        app.settings.hotkey = keys;
+                        app.settings_changed();
+                    } else {
+                        app.panel.sync_from_settings(&app.settings, &app.text);
+                        hotkey_err = Some(app.text.get("hotkeyError").to_string());
+                    }
+                    return;
+                }
+
+                if vk == 0x1B {
+                    hide_window = true;
+                }
+            });
+
+            if let Some(err) = hotkey_err {
+                info_dialog(hwnd, &err);
+                return LRESULT(0);
+            }
+            if hide_window {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                return LRESULT(0);
+            }
+            if msg == WM_SYSKEYDOWN {
                 return LRESULT(0);
             }
         }
@@ -1190,6 +1246,10 @@ unsafe extern "system" fn panel_wnd_proc(
                             _ => 10,
                         };
                         app.settings_changed();
+                    }
+                    HitId::EditHotkey => {
+                        app.panel.recording_hotkey = !app.panel.recording_hotkey;
+                        app.panel.sync_from_settings(&app.settings, &app.text);
                     }
                     HitId::Refresh => {
                         refresh_devices_into(&mut app.panel, &mut app.settings, &app.text, false);
