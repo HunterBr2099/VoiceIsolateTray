@@ -198,7 +198,7 @@ fn main() {
     unsafe {
         RegisterClassW(&panel_wc);
     }
-    let panel_title = to_wide("VoiceIsolate Tray");
+    let panel_title = to_wide(concat!("VoiceIsolate Tray v", env!("CARGO_PKG_VERSION")));
     let panel_hwnd = unsafe {
         CreateWindowExW(
             Default::default(),

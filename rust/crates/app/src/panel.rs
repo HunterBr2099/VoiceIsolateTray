@@ -18,11 +18,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    ShowWindow,
+    ShowWindow, WINDOW_EX_STYLE, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
 
@@ -551,7 +551,7 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
     let iw = cw - inner * 2;
 
     // Status pill (top-right inside hero)
-    let pill_w = s(172);
+    let pill_w = s(156);
     let pill_h = s(26);
     let status_pill = RECT {
         left: w - pad - pill_w,
@@ -559,6 +559,14 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
         right: w - pad,
         bottom: s(18) + pill_h,
     };
+    // Version badge pill right beside title
+    let ver_rc = RECT {
+        left: pad + s(134),
+        top: s(20),
+        right: pad + s(182),
+        bottom: s(39),
+    };
+    canvas.round_rect(ver_rc, s(6) as f32, pal.accent, 0.22, Some(pal.accent));
     canvas.round_rect(
         status_pill,
         pill_h as f32 * 0.5,
@@ -665,13 +673,20 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
         rect: RECT {
             left: pad,
             top: s(14),
-            right: status_pill.left - s(8),
+            right: ver_rc.left - s(4),
             bottom: s(44),
         },
         text: "VoiceIsolate".into(),
         color: pal.text,
         font_kind: 2,
         flags: (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+    });
+    texts.push(TextItem {
+        rect: ver_rc,
+        text: concat!("v", env!("CARGO_PKG_VERSION")).into(),
+        color: pal.accent_bright,
+        font_kind: 3,
+        flags: (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
     });
     texts.push(TextItem {
         rect: RECT {
@@ -864,7 +879,7 @@ fn draw_ui(hdc: windows::Win32::Graphics::Gdi::HDC, pixels: &mut [u32], w: i32, 
         // Action Row: Primary Start/Stop + Mute
         let btn_h = s(40);
         let gap = s(8);
-        let mute_w = s(112);
+        let mute_w = s(126);
         let start_rc = RECT {
             left: pad,
             top: y,
@@ -1499,16 +1514,22 @@ impl PanelWindow {
     }
 
     fn resize_to_dpi(&self) {
-        let w = sc(420, self.dpi);
-        let h = sc(625, self.dpi);
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: sc(420, self.dpi),
+            bottom: sc(612, self.dpi),
+        };
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         unsafe {
+            let _ = AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), self.dpi as u32);
             let _ = SetWindowPos(
                 self.hwnd,
                 None,
                 0,
                 0,
-                w,
-                h,
+                rc.right - rc.left,
+                rc.bottom - rc.top,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
             );
         }
@@ -1623,7 +1644,7 @@ impl PanelWindow {
             m.strong_suppression_text = text.get("strongSuppression").to_string();
             m.lbl_refresh = text.get("refresh").to_string();
             m.lbl_help = text.get("sharingHelp").to_string();
-            m.lbl_local = text.get("local").to_string();
+            m.lbl_local = format!("{} · v{}", text.get("local"), env!("CARGO_PKG_VERSION"));
         });
         self.invalidate();
     }
@@ -1692,18 +1713,29 @@ impl PanelWindow {
             StatusKind::Live
         };
 
+        let pt_br = settings.language == "pt"
+            || (settings.language == "auto" && text.get("open") == "Abrir painel");
         let status_txt = if reconnecting {
-            text.get("reconnectWaiting")
+            if pt_br { "Reconectando..." } else { "Reconnecting..." }
         } else if error.is_some() {
-            text.get("error")
+            if pt_br { "Áudio parado" } else { "Audio stopped" }
         } else if !engine.running() {
-            text.get("ready")
+            if pt_br { "Pronto" } else { "Ready" }
         } else if engine.muted() {
-            text.get("muted")
+            if pt_br { "Silenciado" } else { "Muted" }
         } else if settings.enabled {
-            text.get("active")
+            if pt_br { "Ao vivo · ativo" } else { "Live · active" }
+        } else if pt_br {
+            "Ao vivo · bypass"
         } else {
-            text.get("bypass")
+            "Live · bypass"
+        };
+        let mute_short = if engine.muted() {
+            if pt_br { "Reativar" } else { "Unmute" }
+        } else if pt_br {
+            "Silenciar"
+        } else {
+            "Mute"
         };
 
         let start_key = if reconnecting {
@@ -1748,9 +1780,7 @@ impl PanelWindow {
             m.status_kind = kind;
             m.status_text = status_txt.to_string();
             m.start_text = text.get(start_key).to_string();
-            m.mute_text = text
-                .get(if engine.muted() { "unmute" } else { "mute" })
-                .to_string();
+            m.mute_text = mute_short.to_string();
             m.running = engine.running();
             m.muted = engine.muted();
             m.reconnecting = reconnecting;

@@ -285,100 +285,106 @@ fn pt_in_rect(pt: POINT, r: RECT) -> bool {
     pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
 
-/// Renders a crisp 32x32 ARGB tray icon matching the C# design:
-/// microphone capsule + stand + live level bar on the right + optional mute slash.
+/// Renders a crisp 32x32 anti-aliased ARGB tray icon matching the new VoiceIsolate emblem:
+/// rounded obsidian badge + 5 live equalizer/voice-wave bars (animating with level) + optional mute slash.
 fn render_tray_icon(state: i32, bars: i32, show_level: bool, muted: bool) -> HICON {
-    let color: (u8, u8, u8) = match state {
+    let accent: (u8, u8, u8) = match state {
         0 => (148, 163, 184), // idle slate
         1 => (248, 113, 113), // muted red
         2 => (251, 191, 36),  // bypass amber
         4 => (56, 189, 248),  // strong reduction sky blue
-        _ => (74, 222, 128),  // live green
+        _ => (52, 211, 153),  // live emerald
     };
+
+    let sdf_rbox = |px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32| -> f32 {
+        let dx = (px - cx).abs() - (hx - r);
+        let dy = (py - cy).abs() - (hy - r);
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
+    };
+
+    let level_norm = if show_level {
+        (bars as f32 / 24.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let wave_bars: [(f32, f32); 5] = [
+        (0.24, 0.11 + 0.06 * level_norm),
+        (0.37, 0.18 + 0.12 * level_norm),
+        (0.50, 0.24 + 0.14 * level_norm),
+        (0.63, 0.18 + 0.12 * level_norm),
+        (0.76, 0.11 + 0.06 * level_norm),
+    ];
 
     let mut pixels = [0u32; 32 * 32];
-    let set_px = |buf: &mut [u32; 32 * 32], x: i32, y: i32, r: u8, g: u8, b: u8, a: u8| {
-        if (0..32).contains(&x) && (0..32).contains(&y) {
-            // Premultiplied BGRA for 32-bit Windows icons
-            let ar = ((r as u32 * a as u32) / 255) & 0xFF;
-            let ag = ((g as u32 * a as u32) / 255) & 0xFF;
-            let ab = ((b as u32 * a as u32) / 255) & 0xFF;
-            buf[(y * 32 + x) as usize] = ((a as u32) << 24) | (ar << 16) | (ag << 8) | ab;
-        }
-    };
+    for y in 0..32 {
+        let ny = (y as f32 + 0.5) / 32.0;
+        for x in 0..32 {
+            let nx = (x as f32 + 0.5) / 32.0;
+            let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
 
-    // Draw microphone capsule (centered around x=12, y=3..19, width=10)
-    for y in 3..=19 {
-        for x in 7..=17 {
-            let dx = if x < 11 {
-                11 - x
-            } else if x > 13 {
-                x - 13
-            } else {
-                0
+            let blend = |r: &mut f32, g: &mut f32, b: &mut f32, a: &mut f32, fr: f32, fg: f32, fb: f32, fa: f32| {
+                let fa = fa.clamp(0.0, 1.0);
+                let inv = 1.0 - fa;
+                *r = *r * inv + fr * fa;
+                *g = *g * inv + fg * fa;
+                *b = *b * inv + fb * fa;
+                *a = (*a + fa * (1.0 - *a)).clamp(0.0, 1.0);
             };
-            let dy = if y < 7 {
-                7 - y
-            } else if y > 15 {
-                y - 15
-            } else {
-                0
-            };
-            let dist = ((dx * dx + dy * dy) as f32).sqrt();
-            if (2.5..=4.8).contains(&dist) {
-                set_px(&mut pixels, x, y, color.0, color.1, color.2, 255);
+
+            let d_bg = sdf_rbox(nx, ny, 0.5, 0.5, 0.47, 0.47, 0.22) * 32.0;
+            let cov_bg = (0.5 - d_bg).clamp(0.0, 1.0);
+            if cov_bg > 0.0 {
+                blend(&mut r, &mut g, &mut b, &mut a, 16.0 / 255.0, 20.0 / 255.0, 32.0 / 255.0, cov_bg);
+
+                // Subtle colored rim border indicating state
+                let inner_cov = (0.5 - (d_bg + 1.4)).clamp(0.0, 1.0);
+                let rim = (cov_bg - inner_cov).clamp(0.0, 1.0);
+                if rim > 0.0 {
+                    blend(
+                        &mut r,
+                        &mut g,
+                        &mut b,
+                        &mut a,
+                        accent.0 as f32 / 255.0,
+                        accent.1 as f32 / 255.0,
+                        accent.2 as f32 / 255.0,
+                        rim * 0.85,
+                    );
+                }
+
+                // 5 waveform bars
+                for (bx, bh) in wave_bars {
+                    let d_bar = sdf_rbox(nx, ny, bx, 0.5, 0.048, bh, 0.048) * 32.0;
+                    let cov_bar = (0.5 - d_bar).clamp(0.0, 1.0);
+                    if cov_bar > 0.0 {
+                        blend(
+                            &mut r,
+                            &mut g,
+                            &mut b,
+                            &mut a,
+                            accent.0 as f32 / 255.0,
+                            accent.1 as f32 / 255.0,
+                            accent.2 as f32 / 255.0,
+                            cov_bar,
+                        );
+                    }
+                }
+
+                // Mute diagonal slash
+                if muted {
+                    let dist_line = ((nx + ny) - 1.0).abs() * 0.7071 * 32.0;
+                    let cov_slash = (1.6 - dist_line).clamp(0.0, 1.0) * cov_bg;
+                    if cov_slash > 0.0 {
+                        blend(&mut r, &mut g, &mut b, &mut a, 248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0, cov_slash);
+                    }
+                }
             }
-        }
-    }
 
-    // Draw U-shaped cradle arc (center x=12, y=15, radius=8, lower half)
-    for y in 15..=24 {
-        for x in 3..=21 {
-            let dx = (x - 12) as f32;
-            let dy = (y - 15) as f32;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if (7.2..=9.4).contains(&dist) {
-                set_px(&mut pixels, x, y, color.0, color.1, color.2, 255);
-            }
-        }
-    }
-
-    // Stem + base
-    for y in 23..=28 {
-        set_px(&mut pixels, 11, y, color.0, color.1, color.2, 255);
-        set_px(&mut pixels, 12, y, color.0, color.1, color.2, 255);
-        set_px(&mut pixels, 13, y, color.0, color.1, color.2, 255);
-    }
-    for x in 7..=17 {
-        set_px(&mut pixels, x, 27, color.0, color.1, color.2, 255);
-        set_px(&mut pixels, x, 28, color.0, color.1, color.2, 255);
-    }
-
-    // Background level bar track (x=26..30, y=4..28)
-    for y in 4..28 {
-        for x in 26..30 {
-            set_px(&mut pixels, x, y, 148, 163, 184, 80);
-        }
-    }
-
-    // Active level fill
-    if show_level && bars > 0 {
-        let top = (28 - bars).clamp(4, 28);
-        for y in top..28 {
-            for x in 26..30 {
-                set_px(&mut pixels, x, y, color.0, color.1, color.2, 255);
-            }
-        }
-    }
-
-    // Mute diagonal slash
-    if muted {
-        for i in 0..24 {
-            let x = 3 + (i * 18) / 24;
-            let y = 27 - i;
-            for ox in -1..=1 {
-                set_px(&mut pixels, x + ox, y, color.0, color.1, color.2, 255);
-            }
+            let pa = (a * 255.0 + 0.5) as u32;
+            let pr = ((r * a * 255.0 + 0.5) as u32).min(255);
+            let pg = ((g * a * 255.0 + 0.5) as u32).min(255);
+            let pb = ((b * a * 255.0 + 0.5) as u32).min(255);
+            pixels[y * 32 + x] = (pa << 24) | (pr << 16) | (pg << 8) | pb;
         }
     }
 
